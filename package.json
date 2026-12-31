@@ -1,0 +1,17 @@
+{
+  "name": "banana-bot-tag-private-rooms",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Private WebXR multiplayer rooms and opt-in proximity voice for Banana Bot Tag",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/server.test.js && node test/game-smoke.cjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "8.23.4"
+  }
+}

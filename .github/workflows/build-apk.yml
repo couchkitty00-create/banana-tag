@@ -26,11 +26,19 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/banana-tools" --no-audit --no-fund @meta-quest/bubblewrap-cli@1.24.1
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          cmdline-tools-version: '12266719'
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0 build-tools;35.0.0'
+
       - name: Prepare Android build tools
         run: |
           set -euo pipefail
           sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK not installed}}"
-          sdkmanager --sdk_root="$sdk_root" "platforms;android-34" "build-tools;34.0.0"
+          test -f "$sdk_root/platforms/android-34/android.jar"
+          test -x "$sdk_root/build-tools/34.0.0/apksigner"
+          test -x "$sdk_root/build-tools/34.0.0/zipalign"
           echo "BANANA_SDK=$sdk_root" >> "$GITHUB_ENV"
 
       - name: Check live game and generate Android project
@@ -151,3 +159,4 @@ jobs:
           path: ${{ runner.temp }}/banana-output/
           if-no-files-found: error
           retention-days: 7
+

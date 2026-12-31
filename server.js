@@ -39,20 +39,20 @@ function createServer(options={}){
  });
  const wss=new WebSocketServer({noServer:true,maxPayload:16384,perMessageDeflate:false});
  function send(c,msg){if(c.ws.readyState===WebSocket.OPEN&&c.ws.bufferedAmount<1024*1024)c.ws.send(JSON.stringify(msg));}
- function pub(c){return {peer:c.id,label:c.label,host:c.room?.host===c.id,presence:c.presence};}
+ function pub(c){return {peer:c.id,label:c.label,host:c.room?.host===c.id,moderator:c.moderator===true,presence:c.presence};}
  function roster(r){return Array.from(r.members.values(),pub);}
  function broadcast(r,msg,except){for(const c of r.members.values())if(c!==except)send(c,msg);}
  function sendRoster(r){broadcast(r,{type:'roster',players:roster(r),locked:r.locked,host:r.host});}
  function leave(c,closeRoom=true){
-  const r=c.room;if(!r)return;c.room=null;c.presence={};c.sendVoice=false;c.hearVoice=false;c.muted.clear();c.blocked.clear();r.members.delete(c.id);
+  const r=c.room;if(!r)return;c.room=null;c.moderator=false;c.presence={};c.sendVoice=false;c.hearVoice=false;c.muted.clear();c.blocked.clear();r.members.delete(c.id);
   if(r.host===c.id&&closeRoom){
    rooms.delete(r.code);
-   for(const p of [...r.members.values()]){p.room=null;p.presence={};p.sendVoice=false;p.hearVoice=false;p.muted.clear();p.blocked.clear();send(p,{type:'left',reason:'Room host left. The room is closed.'});}
+   for(const p of [...r.members.values()]){p.room=null;p.moderator=false;p.presence={};p.sendVoice=false;p.hearVoice=false;p.muted.clear();p.blocked.clear();send(p,{type:'left',reason:'Room host left. The room is closed.'});}
    r.members.clear();
   }else if(!r.members.size)rooms.delete(r.code);else{broadcast(r,{type:'peer-left',peer:c.id});sendRoster(r);}
  }
  function join(c,r){
-  if(c.room)leave(c);c.room=r;c.label='Player '+r.next++;c.presence={};c.sendVoice=false;c.hearVoice=false;c.muted.clear();c.blocked.clear();r.members.set(c.id,c);
+  if(c.room)leave(c);c.room=r;c.moderator=false;c.label='Player '+r.next++;c.presence={};c.sendVoice=false;c.hearVoice=false;c.muted.clear();c.blocked.clear();r.members.set(c.id,c);
   send(c,{type:'joined',code:r.code,id:c.id,host:r.host,locked:r.locked,players:roster(r)});
   sendRoster(r);
  }
@@ -108,7 +108,7 @@ function createServer(options={}){
   wss.handleUpgrade(req,socket,head,ws=>wss.emit('connection',ws,req));
  });
  wss.on('connection',ws=>{
-  const c={ws,id:crypto.randomBytes(12).toString('hex'),room:null,label:'',presence:{},sendVoice:false,hearVoice:false,muted:new Set(),blocked:new Set(),rates:{},alive:true};connections.add(c);
+  const c={ws,id:crypto.randomBytes(12).toString('hex'),room:null,moderator:false,label:'',presence:{},sendVoice:false,hearVoice:false,muted:new Set(),blocked:new Set(),rates:{},alive:true};connections.add(c);
   ws.on('pong',()=>c.alive=true);
   ws.on('error',()=>{});
   ws.on('message',(raw,binary)=>{
@@ -131,6 +131,23 @@ function createServer(options={}){
    if(m.type==='lock'&&r.host===c.id){r.locked=m.locked===true;return sendRoster(r);}
    if(m.type==='remove'&&r.host===c.id&&idok(m.peer)&&m.peer!==c.id){
     const peer=r.members.get(m.peer);if(peer){leave(peer);send(peer,{type:'left',reason:'The room host removed you.'});}return;
+   }
+   // Only the server's room host can grant or revoke a room-scoped moderator role.
+   if(m.type==='set-moderator'){
+    if(r.host!==c.id||!allowance(c,'mod-role',12,10000)||typeof m.enabled!=='boolean'||!idok(m.peer)||m.peer===c.id)return;
+    const target=r.members.get(m.peer);if(!target)return;
+    target.moderator=m.enabled;return sendRoster(r);
+   }
+   // Separate ephemeral action; no client can forge a role or inject a bring into presence.
+   if(m.type==='moderator-bring'){
+    if(!c.moderator||!c.presence.g||!allowance(c,'mod-bring',2,5000))return;
+    if(m.to!=='all'&&(!idok(m.to)||!r.members.has(m.to)))return;
+    const p=c.presence.g.p,d=c.presence.g.d;
+    for(const target of r.members.values()){
+     if(target===c||target.id===r.host||(m.to!=='all'&&m.to!==target.id)||target.blocked.has(c.id)||c.blocked.has(target.id))continue;
+     send(target,{type:'moderator-bring',peer:c.id,p,d});
+    }
+    return;
    }
    if(m.type==='presence'){
     if(!allowance(c,'presence',30,1000))return;

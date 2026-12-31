@@ -60,7 +60,7 @@ button{font:700 20px system-ui,sans-serif;padding:12px 24px;border:0;border-radi
  <p id="roomState" role="status" aria-live="polite">Solo mode. Create or join a room.</p>
  <div id="roomBefore"><div class="roomActions"><button id="roomMake">Create room</button></div>
  <div class="roomActions"><input id="roomInput" aria-label="Room code" placeholder="Room code" maxlength="8" autocomplete="off" spellcheck="false"><button id="roomJoin">Join room</button></div>
- <p>Share room codes only with people you know. Join before entering VR.</p></div>
+ <p>Share room codes only with people you know. In VR, use the private-room board in the Hub.</p></div>
  <div id="roomAfter" hidden>
  <div class="roomActions"><strong id="roomCurrent"></strong><button id="roomCopy" class="roomSecondary">Copy code</button></div>
  <p id="roomCount"></p><div id="roomMembers"></div>
@@ -106,7 +106,7 @@ function(t,e){"object"==typeof exports&&"undefined"!=typeof module?e(exports):"f
 (() => {
 'use strict';
 const $=id=>document.getElementById(id);
-let ws=null,self=null,host=null,code=null,locked=false,online=false,inflight=false;
+let ws=null,self=null,host=null,code=null,locked=false,online=false,inflight=false,attempt=0;
 const players=new Map(),muted=new Set(),blocked=new Set();
 let sendVoice=false,listenVoice=false;
 let voiceHandler=()=>{},statusHandler=()=>{},changeHandler=()=>{};
@@ -124,13 +124,33 @@ function syncRoster(list){
  for(const id of players.keys())if(!live.has(id))players.delete(id);
  for(const s of [muted,blocked])for(const id of s)if(!live.has(id))s.delete(id);
 }
-function open(action){
- if(!/^https?:$/.test(location.protocol)){emitStatus('Open the game from its multiplayer web server to create or join rooms.');return;}
+async function roomEndpoint(){
+ // The game can be served by GitHub Pages while a separate host handles private rooms.
+ const ac=new AbortController(),timer=setTimeout(()=>ac.abort(),5000);
+ let config=null;
+ try{
+  const response=await fetch(new URL('multiplayer-config.json',location.href),{cache:'no-store',signal:ac.signal});
+  if(response.ok)config=await response.json();
+ }catch{}finally{clearTimeout(timer);}
+ const server=typeof config?.server==='string'?config.server.trim():'';
+ if(server){
+  const url=new URL(server),local=['localhost','127.0.0.1','[::1]'].includes(url.hostname);
+  if((url.protocol!=='https:'&&!(url.protocol==='http:'&&local))||url.username||url.password||url.pathname!=='/'||url.search||url.hash)throw Error('Invalid multiplayer server address.');
+  url.protocol=url.protocol==='https:'?'wss:':'ws:';url.pathname='/room';return url.href;
+ }
+ if(location.hostname.endsWith('.github.io'))throw Error('Multiplayer server is not configured yet.');
+ return (location.protocol==='https:'?'wss:':'ws:')+'//'+location.host+'/room';
+}
+async function open(action){
+ if(!/^https?:$/.test(location.protocol)){emitStatus('Open the hosted game to create or join rooms.');return;}
  if(inflight||online)return;
- inflight=true;emitStatus('Connecting…');draw();
- const proto=location.protocol==='https:'?'wss:':'ws:';let socket;
- try{socket=new WebSocket(proto+'//'+location.host+'/room');}catch{clear('Could not start the room connection.');return;}
- ws=socket;let connected=false,timeout=setTimeout(()=>{if(ws===socket&&!online){socket.close();clear('Room connection timed out. Try again.');}},12000);
+ const current=++attempt;inflight=true;emitStatus('Connecting…');draw();
+ let endpoint;
+ try{endpoint=await roomEndpoint();}catch(e){if(current===attempt)clear(e.message||'Room server unavailable.');return;}
+ if(current!==attempt||!inflight)return;
+ let socket;
+ try{socket=new WebSocket(endpoint);}catch{clear('Could not start the room connection.');return;}
+ ws=socket;let connected=false,timeout=setTimeout(()=>{if(ws===socket&&!online){socket.close();clear('Room connection timed out. Try again.');}},18000);
  socket.addEventListener('open',()=>{if(ws!==socket)return;connected=true;send(action);});
  socket.addEventListener('message',e=>{
   if(ws!==socket)return;let m;try{m=JSON.parse(e.data);}catch{return;}
@@ -148,7 +168,13 @@ function open(action){
  socket.addEventListener('error',()=>{if(ws===socket&&!online)emitStatus('Room server unavailable. You can still play solo.');});
  socket.addEventListener('close',()=>{clearTimeout(timeout);if(ws!==socket)return;ws=null;clear(connected?'Disconnected. Create or join a room again.':'Room server unavailable. Solo game still works.');});
 }
-function leave(){if(ws){send({type:'leave'});const old=ws;ws=null;old.close();}clear('You left the room.');}
+function leave(){attempt++;if(ws){send({type:'leave'});const old=ws;ws=null;old.close();}clear('You left the room.');}
+function createRoom(){return open({type:'create'});}
+function joinRoom(value){const c=String(value||'').trim().toUpperCase().replace(/\s/g,'');if(!/^[A-HJ-NP-Z2-9]{8}$/.test(c)){emitStatus('Enter the eight-character room code.');return;}return open({type:'join',code:c});}
+function toggleMute(id){if(!online||id===self||!players.has(id))return;if(muted.has(id))muted.delete(id);else muted.add(id);policy();changeHandler();draw();}
+function toggleBlock(id){if(!online||id===self||!players.has(id))return;if(blocked.has(id))blocked.delete(id);else{blocked.add(id);muted.add(id);}policy();changeHandler();draw();}
+function removePlayer(id){if(online&&self===host&&players.has(id)&&id!==self)send({type:'remove',peer:id});}
+function toggleLock(){if(online&&self===host)send({type:'lock',locked:!locked});}
 function btn(label,action,pressed){const el=document.createElement('button');el.type='button';el.className='roomSmall';el.textContent=label;if(typeof pressed==='boolean')el.setAttribute('aria-pressed',String(pressed));el.onclick=action;return el;}
 function draw(){
  if(!$('roomPanel'))return;
@@ -160,9 +186,9 @@ function draw(){
   const row=document.createElement('div');row.className='roomMember';const name=document.createElement('span');
   name.textContent=p.label+(id===self?' (you)':'')+(id===host?' · host':'');row.append(name);
   if(id!==self){
-   row.append(btn(muted.has(id)?'Unmute':'Mute',()=>{if(muted.has(id))muted.delete(id);else muted.add(id);policy();changeHandler();draw();},muted.has(id)));
-   row.append(btn(blocked.has(id)?'Unblock':'Block',()=>{if(blocked.has(id))blocked.delete(id);else{blocked.add(id);muted.add(id);}policy();changeHandler();draw();},blocked.has(id)));
-   if(self===host)row.append(btn('Remove',()=>{send({type:'remove',peer:id});}));
+   row.append(btn(muted.has(id)?'Unmute':'Mute',()=>toggleMute(id),muted.has(id)));
+   row.append(btn(blocked.has(id)?'Unblock':'Block',()=>toggleBlock(id),blocked.has(id)));
+   if(self===host)row.append(btn('Remove',()=>removePlayer(id)));
   }$('roomMembers').append(row);
  }
 }
@@ -170,11 +196,11 @@ function init(){
  if(!$('roomPanel'))return;
  $('roomsButton').onclick=()=>{$('roomPanel').hidden=!$('roomPanel').hidden;$('roomsButton').setAttribute('aria-expanded',String(!$('roomPanel').hidden));};
  $('roomClose').onclick=()=>{$('roomPanel').hidden=true;$('roomsButton').setAttribute('aria-expanded','false');};
- $('roomMake').onclick=()=>open({type:'create'});
- $('roomJoin').onclick=()=>{const c=$('roomInput').value.trim().toUpperCase().replace(/\s/g,'');if(!/^[A-HJ-NP-Z2-9]{8}$/.test(c)){emitStatus('Enter the eight-character room code.');return;}open({type:'join',code:c});};
+ $('roomMake').onclick=createRoom;
+ $('roomJoin').onclick=()=>joinRoom($('roomInput').value);
  $('roomInput').onkeydown=e=>{e.stopPropagation();if(e.key==='Enter')$('roomJoin').click();};$('roomInput').onkeyup=e=>e.stopPropagation();
  $('roomLeave').onclick=leave;
- $('roomLock').onclick=()=>send({type:'lock',locked:!locked});
+ $('roomLock').onclick=toggleLock;
  $('roomCopy').onclick=async()=>{try{await navigator.clipboard.writeText(code);emitStatus('Room code copied. Share it only with people you know.');}catch{emitStatus('Share the displayed room code privately.');}};
  emitStatus(lastStatus);draw();
 }
@@ -186,7 +212,9 @@ window.BBTNet={
  isMuted:id=>muted.has(id)||blocked.has(id),
  setVoicePolicy:({send:mic,listen})=>{sendVoice=!!mic;listenVoice=!!listen;policy();},
  voice:clip=>{if(online&&sendVoice)send({type:'voice',clip});},
- leave,code:()=>code
+ leave,code:()=>code,create:createRoom,join:joinRoom,status:()=>lastStatus,locked:()=>locked,
+ members:()=>[...players.values()].filter(p=>p.peer!==self).map(p=>({peer:p.peer,label:p.label,muted:muted.has(p.peer),blocked:blocked.has(p.peer)})),
+ toggleMute,toggleBlock,removePlayer,toggleLock
 };
 addEventListener('pagehide',()=>{if(ws)ws.close();});
 })();
@@ -1142,6 +1170,67 @@ const joinShop={name:'Join friend',cost:0,mesh:card('JOIN','FRIEND','#43aa3b',HX
 option('Join','friend','#43aa3b',.4,.31,()=>notify(joinFriend()));
 $('join').onclick=()=>{$('join').blur();notify(joinFriend());$('msg').textContent='';};
 addEventListener('keydown',e=>{if(e.code==='KeyJ'&&!e.repeat)notify(joinFriend());});
+// Private rooms: a world-space board in the Hub, accessible after the APK enters VR.
+const roomBoardKeys=[],roomBoardZ=4.65,roomBoardHeld=new Map();
+let roomBoardCode='',roomBoardSelected=0,roomBoardLast='',roomBoardNext=0;
+function roomBoardTile(label,x,y,w,h,color,action){
+ const cv=document.createElement('canvas');cv.width=384;cv.height=128;
+ const g=cv.getContext('2d');g.fillStyle=color;g.fillRect(0,0,384,128);g.strokeStyle='#8ea6c0';g.lineWidth=5;g.strokeRect(3,3,378,122);
+ g.fillStyle='#fff';g.textAlign='center';g.textBaseline='middle';g.font='bold 48px sans-serif';g.fillText(label,192,64,356);
+ const tex=new T.CanvasTexture(cv);tex.colorSpace=T.SRGBColorSpace;
+ const mesh=new T.Mesh(new T.PlaneGeometry(w,h),new T.MeshBasicMaterial({map:tex,side:T.DoubleSide}));mesh.rotation.y=Math.PI;mesh.position.set(HX+x,y,roomBoardZ);scene.add(mesh);
+ if(action)roomBoardKeys.push({mesh,w,h,action,label});
+ return mesh;
+}
+const roomBoardCanvas=document.createElement('canvas');roomBoardCanvas.width=1200;roomBoardCanvas.height=300;
+const roomBoardTexture=new T.CanvasTexture(roomBoardCanvas);roomBoardTexture.colorSpace=T.SRGBColorSpace;
+const roomBoardDisplay=new T.Mesh(new T.PlaneGeometry(5.65,1.10),new T.MeshBasicMaterial({map:roomBoardTexture,side:T.DoubleSide}));
+roomBoardDisplay.rotation.y=Math.PI;roomBoardDisplay.position.set(HX,2.84,roomBoardZ+.03);scene.add(roomBoardDisplay);
+const roomBoardChars='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+for(let i=0;i<roomBoardChars.length;i++){
+ const char=roomBoardChars[i],x=(3.5-i%8)*.55,y=1.64-Math.floor(i/8)*.37;
+ roomBoardTile(char,x,y,.48,.31,'#254469',()=>{if(!room?.connected()&&roomBoardCode.length<8)roomBoardCode+=char;});
+}
+[
+ ['CREATE', 2.12,2.08,()=>room?.create()],
+ ['JOIN', .70,2.08,()=>room?.join(roomBoardCode)],
+ ['CLEAR',-.70,2.08,()=>{roomBoardCode='';}],
+ ['LEAVE',-2.12,2.08,()=>{room?.leave();roomBoardCode='';}],
+ ['MIC',3.28,1.64,()=>$('mic').click()],
+ ['LISTEN',3.28,1.12,()=>$('ears').click()],
+ ['LOCK',3.28,.60,()=>room?.toggleLock()],
+ ['NEXT PLAYER',-3.28,1.64,()=>{roomBoardSelected++;}],
+ ['MUTE',-3.28,1.24,()=>{const p=roomBoardMember();if(p)room.toggleMute(p.peer);}],
+ ['BLOCK',-3.28,.84,()=>{const p=roomBoardMember();if(p)room.toggleBlock(p.peer);}],
+ ['REMOVE',-3.28,.44,()=>{const p=roomBoardMember();if(p&&room.isHost())room.removePlayer(p.peer);}]
+].forEach(([label,x,y,action],i)=>roomBoardTile(label,x,y,i<4?1.28:1.20,.33,i===0?'#23865e':i===3?'#8a3140':'#385879',action));
+function roomBoardMember(){
+ const players=room?.members()||[];
+ return players.length?players[roomBoardSelected%players.length]:null;
+}
+function roomBoardTick(me,vr){
+ const inHub=Math.abs(me.x-HX)<7.4&&Math.abs(me.z)<7.4;
+ roomBoardDisplay.visible=inHub;for(const key of roomBoardKeys)key.mesh.visible=inHub;
+ if(!inHub||!vr){roomBoardHeld.clear();if(!inHub)return;}
+ if(vr)for(const h of hands){
+  const ball=h.ball,hit=ball.visible?roomBoardKeys.find(k=>Math.abs(ball.position.x-k.mesh.position.x)<k.w/2&&Math.abs(ball.position.y-k.mesh.position.y)<k.h/2&&Math.abs(ball.position.z-roomBoardZ)<.24):null;
+  if(hit&&!roomBoardHeld.get(h)){hit.action();roomBoardHeld.set(h,true);roomBoardLast='';}
+  else if(!hit)roomBoardHeld.delete(h);
+ }
+ if(clock.elapsedTime<roomBoardNext&&roomBoardLast)return;roomBoardNext=clock.elapsedTime+.15;
+ const online=room?.connected(),p=roomBoardMember(),status=room?.status()||'Solo mode';
+ const line=online?'ROOM '+room.code()+'  •  '+(room.members().length+1)+'/6'+(room.locked()?'  •  LOCKED':''):'JOIN CODE: '+(roomBoardCode||'--------');
+ const chosen=p?p.label+(p.blocked?' (blocked)':p.muted?' (muted)':''):'No other players';
+ const signature=[line,status,chosen,$('mic').textContent,$('ears').textContent].join('|');
+ if(signature===roomBoardLast)return;roomBoardLast=signature;
+ const c=roomBoardCanvas,g=c.getContext('2d');g.fillStyle='#172235';g.fillRect(0,0,c.width,c.height);g.strokeStyle='#ffd23f';g.lineWidth=8;g.strokeRect(4,4,c.width-8,c.height-8);
+ g.textAlign='center';g.fillStyle='#ffd23f';g.font='bold 55px sans-serif';g.fillText('PRIVATE ROOMS',600,65,1150);
+ g.fillStyle='#fff';g.font='bold 47px monospace';g.fillText(line,600,129,1150);
+ g.font='34px sans-serif';g.fillText(status,600,191,1140);
+ g.font='29px sans-serif';g.fillText(chosen+'  •  '+$('mic').textContent+'  •  '+$('ears').textContent,600,247,1140);
+ roomBoardTexture.needsUpdate=true;
+}
+
 // jumpscare: the monster that got you lunges at your face for a second (no blood)
 const scare=new T.Group();scare.visible=false;camera.add(scare);
 const dark=new T.Mesh(new T.SphereGeometry(3,16,12),new T.MeshBasicMaterial({color:'#000000',side:T.BackSide,fog:false}));scare.add(dark);
@@ -1552,7 +1641,7 @@ renderer.setAnimationLoop(()=>{
  note.visible=clock.elapsedTime<noteEnd;
  
  if(rainbow){mFur.color.setHSL(clock.elapsedTime*.15%1,.85,.5);mGlove.color.setHSL((clock.elapsedTime*.15+.5)%1,.85,.5);hands.forEach(h=>{if(h.arm)h.ball.material.color.copy(mGlove.color);});}
- darkness(me);hideOtherMaps(me);dream(me,dt);cheese();mineTick(me,dt);tune.mute||playMusic(dt,me);reflect(me);poseAvatar(me);multiplayer(me,dt);netTick();pvpTick(me,dt);matchTick(dt);opTick(me,dt);saveTick(dt);scareTick(dt);scaryTick(me,dt);window.moreTick?.(me,dt);renderer.render(scene,camera);loadTick();
+ darkness(me);hideOtherMaps(me);dream(me,dt);cheese();mineTick(me,dt);tune.mute||playMusic(dt,me);reflect(me);poseAvatar(me);multiplayer(me,dt);netTick();roomBoardTick(me,vr);pvpTick(me,dt);matchTick(dt);opTick(me,dt);saveTick(dt);scareTick(dt);scaryTick(me,dt);window.moreTick?.(me,dt);renderer.render(scene,camera);loadTick();
 });
 renderer.xr.addEventListener('sessionstart',()=>{camera.position.set(0,0,0);camera.rotation.set(0,0,0);vel.set(0,0,0);const session=renderer.xr.getSession?.();session?.addEventListener('visibilitychange',()=>{if(session.visibilityState!=='visible')setPush(false);});});
 renderer.xr.addEventListener('sessionend',()=>{setPush(false);stopMic();camera.position.set(0,1.5,0);});

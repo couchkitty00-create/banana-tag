@@ -2,12 +2,13 @@
 // Standalone private-room host. No accounts, public room browser, recordings or database.
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const {WebSocketServer,WebSocket}=require('ws');
-const PUB=path.join(__dirname,'public');
+const PUB=fs.existsSync(path.join(__dirname,'index.html'))?__dirname:path.join(__dirname,'public');
 const MAX_PLAYERS=6, MAX_ROOMS=256, VOICE_RADIUS=18;
 const CODE_ALPHABET='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const STATIC={
  '/':'index.html','/index.html':'index.html','/mango.js':'mango.js','/more.js':'more.js','/lasers.js':'lasers.js',
- '/net-client.js':'net-client.js','/rooms.css':'rooms.css','/three.min.js':'three.min.js'
+ '/net-client.js':'net-client.js','/rooms.css':'rooms.css','/three.min.js':'three.min.js',
+ '/manifest.webmanifest':'manifest.webmanifest','/icon-512.png':'icon-512.png','/multiplayer-config.json':'multiplayer-config.json'
 };
 const bounded=(v,a,b)=>typeof v==='number'&&Number.isFinite(v)?Math.max(a,Math.min(b,v)):a;
 const int=(v,a,b)=>Math.trunc(bounded(v,a,b));
@@ -18,16 +19,21 @@ const idok=x=>typeof x==='string'&&/^[0-9a-f]{24}$/.test(x);
 const own=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
 function newCode(rooms){let s;do{s=Array.from(crypto.randomBytes(8),b=>CODE_ALPHABET[b&31]).join('');}while(rooms.has(s));return s;}
 function eRoomError(reason){return {type:'error',message:reason};}
-function createServer(){
+function createServer(options={}){
+ // The static GitHub Pages game may connect to this separate HTTPS room server.
+ const allowedOrigins=new Set(options.allowedOrigins||[
+  'https://couchkitty00-create.github.io',
+  ...(process.env.BBT_WEB_ORIGIN||'').split(',').filter(Boolean)
+ ]);
  const rooms=new Map(),connections=new Set();
  const server=http.createServer((req,res)=>{
   const pathname=new URL(req.url,'http://local').pathname;
   if(req.method!=='GET'&&req.method!=='HEAD'){res.writeHead(405);return res.end();}
   if(pathname==='/health'){res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});return res.end(JSON.stringify({ok:true}));}
   const file=STATIC[pathname];if(!file){res.writeHead(404);return res.end('Not found');}
-  const fp=path.join(PUB,file),type=file.endsWith('.html')?'text/html; charset=utf-8':file.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8';
+  const fp=path.join(PUB,file),type=file.endsWith('.html')?'text/html; charset=utf-8':file.endsWith('.css')?'text/css; charset=utf-8':file.endsWith('.json')?'application/json; charset=utf-8':file.endsWith('.webmanifest')?'application/manifest+json':file.endsWith('.png')?'image/png':'text/javascript; charset=utf-8';
   fs.stat(fp,(err,st)=>{if(err||!st.isFile()){res.writeHead(404);return res.end('Not found');}
-   res.writeHead(200,{'content-type':type,'content-length':st.size,'cache-control':file.endsWith('.html')?'no-store':'public, max-age=300','x-content-type-options':'nosniff','referrer-policy':'no-referrer','permissions-policy':'microphone=(self), camera=(), geolocation=(), xr-spatial-tracking=(self)'});
+   res.writeHead(200,{'content-type':type,'content-length':st.size,'cache-control':file.endsWith('.html')||file.endsWith('.json')?'no-store':'public, max-age=300','x-content-type-options':'nosniff','referrer-policy':'no-referrer','permissions-policy':'microphone=(self), camera=(), geolocation=(), xr-spatial-tracking=(self)'});
    if(req.method==='HEAD')return res.end();const stream=fs.createReadStream(fp);stream.on('error',()=>res.destroy());stream.pipe(res);
   });
  });
@@ -91,8 +97,14 @@ function createServer(){
  }
  server.on('upgrade',(req,socket,head)=>{
   if(new URL(req.url,'http://local').pathname!=='/room'||connections.size>=1024){socket.destroy();return;}
-  // Reject cross-origin browser connections. A reverse proxy must preserve the public Host header.
-  if(req.headers.origin){try{if(new URL(req.headers.origin).host!==req.headers.host){socket.destroy();return;}}catch{socket.destroy();return;}}
+  // Allow this server's own origin and the game's exact configured site origin.
+  // A Codespaces reverse proxy may change the Host header, so also recognize its own forwarded port.
+  if(req.headers.origin){try{
+   const origin=new URL(req.headers.origin);
+   const codespaceHost=process.env.CODESPACE_NAME&&process.env.GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN?
+    process.env.CODESPACE_NAME+'-'+(Number(process.env.PORT)||3000)+'.'+process.env.GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:null;
+   if(!allowedOrigins.has(origin.origin)&&origin.host!==req.headers.host&&!(codespaceHost&&origin.protocol==='https:'&&origin.host===codespaceHost)){socket.destroy();return;}
+  }catch{socket.destroy();return;}}
   wss.handleUpgrade(req,socket,head,ws=>wss.emit('connection',ws,req));
  });
  wss.on('connection',ws=>{
@@ -143,5 +155,5 @@ function createServer(){
  server.on('close',()=>{clearInterval(heartbeat);for(const c of connections)c.ws.terminate();wss.close();});
  return {server,wss,rooms};
 }
-if(require.main===module){const port=Number(process.env.PORT)||3000;const {server}=createServer();server.listen(port,'0.0.0.0',()=>console.log('Banana Bot Tag private room server listening on port '+port));}
+if(require.main===module){const port=Number(process.env.PORT)||3000;const {server}=createServer();server.listen(port,'0.0.0.0',()=>console.log('Banana Bot Tag room server is ready at http://localhost:'+port));}
 module.exports={createServer,MAX_PLAYERS,VOICE_RADIUS};

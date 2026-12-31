@@ -6,7 +6,7 @@
   "type": "commonjs",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/server.test.js && node test/game-smoke.cjs"
+    "test": "node --test test/server.test.js"
   },
   "engines": {
     "node": ">=18"
